@@ -18,8 +18,9 @@ Follow the repository's setup, testing and approval rules. Never merge or enable
 
 Verify each change directly before pushing, including review fixes.
 
+- Before dismissing a reported runtime failure, try to reproduce it and explain the result.
 - For bugs, reproduce the failure before the fix when possible and confirm the same steps work afterward.
-- For UI and runtime changes, exercise the affected behavior in the running application.
+- For UI and runtime changes, exercise the affected behavior in the running application. If it cannot run locally, exercise the affected component in isolation where practical and disclose what remains unverified.
 - Run focused tests and relevant repository checks.
 
 Document what you verified, how and what remains unverified in the PR.

@@ -24,7 +24,7 @@ Apply the relevant checks to the diff.
 - **Requirements:** Compare the request with observable behavior. Flag missing cases, unintended scope and unclear requirements.
 - **Correctness:** Trace regressions through affected callers and state transitions. Check types, null handling and data integrity.
 - **Error handling:** Look for swallowed errors, false success messages and partial writes.
-- **Tests:** Identify missing regression, boundary and failure cases that could hide real defects.
+- **Tests:** Identify missing regression, boundary and failure cases. Check whether regressions in the changed behavior would fail CI.
 - **Security:** Check permissions, tenant isolation, input validation, output escaping and sensitive data exposure at trust boundaries.
 - **Documentation:** Flag comments or docs that contradict the changed behavior.
 - **Simplicity:** Could the same behavior be simpler? Challenge speculative abstractions, dead code and meaningful duplication. Would we want future contributors to copy this pattern?

@@ -22,6 +22,7 @@ Verify each change directly before pushing, including review fixes.
 - For bugs, reproduce the failure before the fix when possible and confirm the same steps work afterward.
 - For UI and runtime changes, exercise the affected behavior in the running application. If it cannot run locally, exercise the affected component in isolation where practical and disclose what remains unverified.
 - Run focused tests and relevant repository checks.
+- Prefer regression tests that run in CI. Explain when that isn't practical.
 
 Document what you verified, how and what remains unverified in the PR.
 

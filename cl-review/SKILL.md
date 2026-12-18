@@ -13,7 +13,15 @@ If assigned as the reviewer, inspect the code yourself without further delegatio
 
 ## Independent review
 
-Prefer an equally capable flagship model from a different provider when available (e.g. Codex for Claude's changes or vice versa). Otherwise use another equally capable model or the same model with fresh context.
+Check which models are available across providers, including through the host’s delegation tools. Choose by the model that wrote the change. Use the strongest available version of the preferred family, then the fallback if needed.
+
+| Author       | First choice | Fallback     |
+| ------------ | ------------ | ------------ |
+| GPT Astra    | Claude Fable | Claude Opus  |
+| Claude Opus  | GPT Astra    | Claude Fable |
+| Claude Fable | GPT Astra    | Claude Opus  |
+
+For other authors, prefer the strongest available reasoning model from another provider (e.g. Claude Fable for Codex, GPT Astra for Claude). If no preferred reviewer is available, use another equally capable model or the same model with fresh context.
 
 When delegating, give a fresh, read-only reviewer the requirements, scope and repository rules. Have it inspect the code directly. For large changes, run a second reviewer in parallel to look for simpler solutions. If subagents are unavailable, use an independent review tool. If neither is available, label the review as self-review and flag any unmet repository requirement.
 
@@ -24,7 +32,7 @@ Apply the relevant checks to the diff.
 - **Requirements:** Compare the request with observable behavior. Flag missing cases, unintended scope and unclear requirements.
 - **Correctness:** Trace regressions through affected callers and state transitions. Check types, null handling and data integrity.
 - **Error handling:** Look for swallowed errors, false success messages and partial writes.
-- **Tests:** Identify missing regression, boundary and failure cases that could hide real defects.
+- **Tests:** Identify missing regression, boundary and failure cases. Check whether regressions in the changed behavior would fail CI.
 - **Security:** Check permissions, tenant isolation, input validation, output escaping and sensitive data exposure at trust boundaries.
 - **Documentation:** Flag comments or docs that contradict the changed behavior.
 - **Simplicity:** Could the same behavior be simpler? Challenge speculative abstractions, dead code and meaningful duplication. Would we want future contributors to copy this pattern?

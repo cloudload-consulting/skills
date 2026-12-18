@@ -13,7 +13,15 @@ If assigned as the reviewer, inspect the code yourself without further delegatio
 
 ## Independent review
 
-Prefer an equally capable flagship model from a different provider when available (e.g. Codex for Claude's changes or vice versa). Otherwise use another equally capable model or the same model with fresh context.
+Check which models are available across providers, including through the host’s delegation tools. Choose by the model that wrote the change. Use the strongest available version of the preferred family, then the fallback if needed.
+
+| Author | First choice | Fallback |
+| --- | --- | --- |
+| GPT Astra | Claude Fable | Claude Opus |
+| Claude Opus | GPT Astra | Claude Fable |
+| Claude Fable | GPT Astra | Claude Opus |
+
+For other authors, prefer the strongest available reasoning model from another provider (e.g. Claude Fable for Codex, GPT Astra for Claude). If no preferred reviewer is available, use another equally capable model or the same model with fresh context.
 
 When delegating, give a fresh, read-only reviewer the requirements, scope and repository rules. Have it inspect the code directly. For large changes, run a second reviewer in parallel to look for simpler solutions. If subagents are unavailable, use an independent review tool. If neither is available, label the review as self-review and flag any unmet repository requirement.
 

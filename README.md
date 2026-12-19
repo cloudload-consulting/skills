@@ -7,10 +7,11 @@
 | [cl-crunch](cl-crunch/SKILL.md) | Work through one decision at a time while approved work runs in parallel. |
 | [cl-review](cl-review/SKILL.md) | Check a diff against the request and report findings without editing files. |
 | [cl-ship](cl-ship/SKILL.md) | Implement, verify, run `cl-review` and follow CI and feedback through human handoff. Never merge. |
+| [cl-land](cl-land/SKILL.md) | When explicitly invoked, run `cl-ship`, merge the PR and settle the thread where supported. |
 
 ## Install and update manually
 
-Use a **global** install for personal projects. Choose a **project** install when teammates or customers should get a reviewed copy on checkout. Keep `cl-review` alongside `cl-ship`.
+Use a **global** install for personal projects. Choose a **project** install when teammates or customers should get a reviewed copy on checkout. Keep `cl-review` alongside `cl-ship`. `cl-land` requires both.
 
 ### Global
 

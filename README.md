@@ -1,9 +1,10 @@
 # cloudload skills
 
-Two [Agent Skills](https://agentskills.io/) for reviewing and shipping software.
+[Agent Skills](https://agentskills.io/) for coordinating work, reviewing changes and shipping software.
 
 | Skill | What it does |
 | --- | --- |
+| [cl-crunch](cl-crunch/SKILL.md) | Work through one decision at a time while approved work runs in parallel. |
 | [cl-review](cl-review/SKILL.md) | Check a diff against the request and report findings without editing files. |
 | [cl-ship](cl-ship/SKILL.md) | Implement, verify, run `cl-review` and follow CI and feedback through human handoff. Never merge. |
 

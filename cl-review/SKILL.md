@@ -21,7 +21,9 @@ Check which models are available across providers, including through the host’
 | Claude Opus  | GPT Astra    | Claude Fable |
 | Claude Fable | GPT Astra    | Claude Opus  |
 
-For other authors, prefer the strongest available reasoning model from another provider (e.g. Claude Fable for Codex, GPT Astra for Claude). If no preferred reviewer is available, use another equally capable model or the same model with fresh context.
+For other authors, prefer the strongest available reasoning model from another provider (e.g. Claude Fable for Codex, GPT Astra for Claude).
+
+If a reviewer is unavailable, rate-limited or fails to start, automatically try the next fallback without asking the user, where permitted by the host. Once the listed options are exhausted, use another equally capable model or the same model in a separate agent with fresh context. This counts as independent review unless the repository requires otherwise.
 
 When delegating, give a fresh, read-only reviewer the requirements, scope and repository rules. Have it inspect the code directly. For large changes, run a second reviewer in parallel to look for simpler solutions. If subagents are unavailable, use an independent review tool. If neither is available, label the review as self-review and flag any unmet repository requirement.
 

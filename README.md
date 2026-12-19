@@ -1,16 +1,19 @@
 # cloudload skills
 
-[Agent Skills](https://agentskills.io/) for coordinating work, reviewing changes and shipping software.
+[Agent Skills](https://agentskills.io/) for shipping high-quality software at insane speed.
+
+## Skills
 
 | Skill | What it does |
 | --- | --- |
-| [cl-crunch](cl-crunch/SKILL.md) | Work through one decision at a time while approved work runs in parallel. |
-| [cl-review](cl-review/SKILL.md) | Check a diff against the request and report findings without editing files. |
-| [cl-ship](cl-ship/SKILL.md) | Implement, verify, run `cl-review` and follow CI and feedback through human handoff. Never merge. |
+| [cl-ship](cl-ship/SKILL.md) | Implement a change, review locally with `cl-review` and drive PR to mergeable. |
+| [cl-review](cl-review/SKILL.md) | Review code and report findings. |
+| [cl-crunch](cl-crunch/SKILL.md) | Crunch through decisions one at a time while kicking off work in parallel. |
+| [cl-land](cl-land/SKILL.md) | Directly land what you ship with `cl-ship`. ⚠️ Merges the PR and settles the thread where supported. Fire and forget! |
 
-## Install and update manually
+## Installation
 
-Use a **global** install for personal projects. Choose a **project** install when teammates or customers should get a reviewed copy on checkout. Keep `cl-review` alongside `cl-ship`.
+Use a **global** install for personal projects. Choose a **project** install when teammates or customers should get a reviewed copy on checkout. Keep `cl-review` alongside `cl-ship`. `cl-land` requires both.
 
 ### Global
 
@@ -32,15 +35,6 @@ npx skills add cloudload-consulting/skills -p --all
 
 # Update only skills from this source
 npx skills update -p --source cloudload-consulting/skills
-```
-
-### When both copies exist
-
-[Claude Code](https://code.claude.com/docs/en/skills) prefers personal skills over project skills with the same name. [Codex](https://learn.chatgpt.com/docs/build-skills) can show both. Avoid duplicate installs when a specific version matters. A direct command can still select a personal copy even with this guidance in the project's `AGENTS.md`:
-
-```markdown
-When using cloudload skills, read the repository-local
-SKILL.md files under .agents/skills/ directly.
 ```
 
 ## Credits

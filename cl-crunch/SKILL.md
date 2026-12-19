@@ -3,7 +3,7 @@ name: cl-crunch
 description: Use when the user wants to work through several decisions one at a time while approved work runs in parallel.
 ---
 
-# cloudload Crunch
+# Crunch
 
 Decide, delegate, move on. Privately track which topics are open, decided or deferred. Track each assignment, its owner and its outcome separately.
 

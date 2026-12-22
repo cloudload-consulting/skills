@@ -15,7 +15,7 @@ When a decision depends on the user experience, show a concrete example or light
 
 Ask independent questions together. Let answers inform the next round. Skip unnecessary questions. Follow each decision through its consequences. Revisit earlier assumptions when new answers change them.
 
-Finish with a concise, self-contained implementation brief that captures the agreed requirements, constraints, non-goals, acceptance criteria and verification approach. Mark unresolved decisions and assumptions. A fresh agent should be able to implement it without reading the conversation.
+Finish with a concise, self-contained implementation brief that captures the agreed requirements, constraints, non-goals, acceptance criteria and verification approach. Include a rough estimate of lines of code changed, separating implementation and tests. Highlight substantial differences in size when comparing alternatives. Mark unresolved decisions and assumptions. A fresh agent should be able to implement it without reading the conversation.
 
 If planning an existing issue, offer to update it. Otherwise, keep the brief in the conversation.
 

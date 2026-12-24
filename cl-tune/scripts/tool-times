@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Show where coding agents spent tool time in a repository, from local Claude Code and Codex transcripts.
+
+Usage: tool-times [--days N] [folder ...]     Default: 30 days, all worktrees of the repository you run it in.
+Add the folders of deleted worktrees to include their sessions; git no longer knows them, but ~/.claude/projects names them.
+
+Of other projects' transcripts it reads only the opening lines, to see which folder they belong to. It prints tool
+names, installed commands, package scripts such as test:unit, and times. It never prints other arguments, because transcripts
+hold secrets and customer data.
+
+A call that chains commands has one time for all of them. It counts under the one that is usually slowest, marked with "+". Times are sums over all calls:
+parallel calls and the work inside subagents count separately, so the total is not elapsed time. They include approval
+prompts and waiting for the model, so open the listed transcript line before you cite an outlier.
+"""
+import argparse, collections, functools, glob, itertools, json, os, re, shutil, statistics, subprocess, sys, time
+from datetime import datetime
+from multiprocessing import Pool
+
+WRAPPERS = {"sudo", "time", "nice", "env", "npx", "exec", "command", "nohup", "timeout", "xargs", "do", "then", "else", "!"}
+# Words that may follow a command in the output. Everything else could be an argument.
+SECOND = {**dict.fromkeys(("npm", "pnpm", "yarn", "bun"), {"run", "exec", "dlx", "install", "ci", "add", "test", "build", "check", "lint", "dev", "start"}),
+          "turbo": {"run"}, "docker": {"compose", "build", "run", "exec", "ps", "logs"}, "uv": {"run", "sync"},
+          "git": {"add", "branch", "checkout", "clone", "commit", "diff", "fetch", "log", "merge", "pull", "push", "rebase", "show", "status", "worktree"},
+          "gh": {"api", "issue", "pr", "release", "run", "search", "workflow"},
+          **dict.fromkeys(("make", "cargo", "go", "dotnet"), {"build", "check", "restore", "run", "test"})}
+THIRD = {("npm", "run"), ("pnpm", "run"), ("yarn", "run"), ("bun", "run"), ("pnpm", "exec"), ("turbo", "run")}
+TASK = re.compile(r"(check|test|build|install|lint|format|type|dev|start|e2e|db|migrat|deploy|generate)[a-z]*([:-][a-z0-9]+)*|vitest|jest|playwright|tsc|eslint|prettier")
+SLOWEST_FIRST = [re.compile(p) for p in (r"\bcheck$|e2e|playwright|integration|build", r"test|jest|migrat|deploy|docker|dotnet|cargo|gradle",
+                                         r"install|\bci\b|lint|tsc|type|turbo|db|\bdev", r"^(gh|curl|find|git (fetch|pull|push|clone))\b", "")]
+GLUE = {"cd", "export", "set", "source", ".", "echo", "printf", "cat", "sed", "awk", "grep", "rg", "head", "tail", "ls", "wc",
+        "mkdir", "rm", "cp", "mv", "for", "while", "until", "if", "done", "fi", "tee", "sort", "test", "[", "[[", "jq", "tr", "cut"}
+LOCAL_TOOLS = {"vitest", "jest", "playwright", "tsc", "eslint", "prettier", "turbo", "next", "vite", "biome", "oxlint", "tsx"}
+installed = functools.lru_cache(None)(lambda name: name in LOCAL_TOOLS or name in SECOND or bool(shutil.which(name)))
+
+
+def quoted(text, start):
+    """The string literal that begins at start, or nothing."""
+    quote, end = text[start:start + 1], start + 1
+    if quote not in ("'", '"', "`"):
+        return ""
+    while end < len(text) and text[end] != quote:
+        end += 2 if text[end] == "\\" else 1
+    return text[start + 1:end]
+
+
+def family(tool, text):
+    """'cd x && FOO=1 pnpm run test | tail' -> 'pnpm run test'. Sleeping wins, because it marks polling."""
+    if tool == "sleep":
+        return "sleep / polling"
+    if tool not in ("Bash", "exec", "exec_command", "shell"):
+        return tool
+    if tool != "Bash":  # Codex wraps commands in JSON or in code
+        strings = [quoted(text, m.end()) for m in re.finditer(r"""\bc(md|ommand)["']?\s*:\s*(\[[^\]]{0,40}-l?c["'],\s*)?""", text)]
+        if not any(strings):
+            return next((f"{tool} ({name})" for name in ("write_stdin", "apply_patch", "view_image") if f"tools.{name}" in text), f"{tool} (code)")
+        text = "\n".join(strings).replace("\\n", "\n")
+    text = re.sub(r"<<-?\s*\\?['\"]?(\w+).*?\n\s*\1\b", " ", text, flags=re.S)  # heredoc bodies
+    text = re.sub(r"""'[^']*'|"[^"]*\"""", " _ ", text.replace('\\"', '"'))  # quoted text is content, not a command
+    if re.search(r"\bsleep\s+([1-9]\d|\$)|\b(until|while|for)\b.*\bsleep\b", text, re.S):
+        return "sleep / polling"
+    text = re.sub(r"\s(--filter|--dir|--cwd|-F|-C|-w)[ =]\S+", " ", re.sub(r"\w+=(?=\$\()|[(){}`$]", " ", text))
+    glue, names = None, []
+    for part in re.split(r"&&|\|\||;|\n|\||&(?!\d)", text):
+        words = [w for w in part.split() if not re.match(r"^\w+=|^\d+[smh]?$|^[<>]", w)]
+        while words and (words[0] in WRAPPERS or words[0].startswith("-")):
+            words.pop(0)
+        if not words:
+            continue
+        name, path = os.path.basename(words[0]), "/" in words[0]
+        if name in GLUE:
+            glue = glue or name
+        elif installed(name):
+            if len(words) > 1 and words[1] in SECOND.get(name, ()):
+                third = len(words) > 2 and (name, words[1]) in THIRD and TASK.fullmatch(words[2])
+                name += " " + words[1] + (" " + words[2] if third else "")
+            elif len(words) > 1 and name in ("npm", "pnpm", "yarn", "bun") and TASK.fullmatch(words[1]):
+                name += " " + words[1]
+            names.append(name)
+        elif path:
+            names.append("script")
+    if names:
+        return min(names, key=lambda n: next(i for i, p in enumerate(SLOWEST_FIRST) if p.search(n))) + (" +" if len(set(names)) > 1 else "")
+    return f"{glue} (only)" if glue else "other shell"
+
+
+def stamp(text):
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    except (AttributeError, ValueError):
+        return None
+
+
+def calls(path):
+    codex, cwd, waiting, found = "/.codex/" in path, None, {}, []
+    for number, line in enumerate(open(path, errors="replace"), 1):
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        now = stamp(d.get("timestamp"))
+        if codex:
+            p = d.get("payload") or {}
+            cwd = p.get("cwd") or cwd
+            starts = [(p.get("call_id"), p.get("name") or "?", str(p.get("input") or p.get("arguments") or ""))] \
+                if p.get("type") in ("custom_tool_call", "function_call") else []
+            output = str(p.get("output"))[:600] if p.get("type") in ("custom_tool_call_output", "function_call_output") else None
+            ends = [] if output is None else [(p.get("call_id"), bool(re.search(r'exit(ed with)? code:? [1-9]|"exit_code": ?[1-9]', output)))]
+        else:
+            cwd = d.get("cwd") or cwd
+            content = (d.get("message") or {}).get("content")
+            parts = [x for x in content if isinstance(x, dict)] if isinstance(content, list) else []
+            starts = [(x.get("id"), x.get("name") or "?", str((x.get("input") or {}).get("command") or ""))
+                      for x in parts if x.get("type") == "tool_use"]
+            ends = [(x.get("tool_use_id"), bool(x.get("is_error"))) for x in parts if x.get("type") == "tool_result"]
+        for i, tool, text in starts:
+            waiting[i] = (now, family(tool, text), cwd, number)
+        for i, bad in ends:
+            if i in waiting:
+                began, name, where, line_no = waiting.pop(i)
+                if began and now:
+                    found.append((where or "?", name, now - began, bad, f"{path}:{line_no}", began))
+    return found
+
+
+def home_of(path):
+    """The folder a session started in, from the opening lines only."""
+    with open(path, errors="replace") as f:
+        for line in itertools.islice(f, 20):
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            cwd = d.get("cwd") or (d.get("payload") or {}).get("cwd") if isinstance(d, dict) else None
+            if cwd:
+                return cwd
+
+
+def inside(folder, roots):
+    return bool(folder) and any(folder == r or folder.startswith(r.rstrip("/") + "/") for r in roots)
+
+
+if __name__ == "__main__":
+    args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    args.add_argument("folders", nargs="*")
+    args.add_argument("--days", type=int, default=30)
+    args = args.parse_args()
+    listed = subprocess.run(["git", "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    if listed.returncode and not args.folders:
+        sys.exit("Run this inside the repository, or name its folders.")
+    roots = [os.path.abspath(os.path.expanduser(f)) for f in args.folders] + re.findall(r"^worktree (.+)$", listed.stdout, re.M)
+    home, since = os.path.expanduser("~"), time.time() - args.days * 86400
+    encoded = tuple(re.sub(r"[^A-Za-z0-9]", "-", r) for r in roots)  # how Claude Code names its project folders
+    candidates = [f for f in glob.glob(f"{home}/.claude/projects/**/*.jsonl", recursive=True)
+                  if os.path.relpath(f, f"{home}/.claude/projects").startswith(encoded)]
+    for folder in ("sessions", "archived_sessions"):
+        candidates += glob.glob(f"{home}/.codex/{folder}/**/*.jsonl", recursive=True)
+    logs = [f for f in candidates if os.path.getmtime(f) > since and inside(home_of(f), roots)]
+    logs.sort(key=os.path.getsize, reverse=True)
+    groups, rows = collections.defaultdict(list), []
+    with Pool(max(1, min(4, (os.cpu_count() or 2) // 2))) as pool:
+        for found in pool.imap_unordered(calls, logs):
+            for row in found:
+                if row[5] >= since and inside(row[0], roots):
+                    groups[row[1]].append(row)
+                    rows.append(row)
+    if not rows:
+        sys.exit(f"No tool calls found in the last {args.days} days for: {', '.join(roots)}")
+    print(f"{len(rows)} calls, {sum(r[2] for r in rows) / 3600:.1f} h of tool time in {args.days} days, from {len({r[4].rsplit(':', 1)[0] for r in rows})} transcripts")
+    print(f"\n{'command':38} {'calls':>6} {'total min':>9} {'median s':>9} {'p95 s':>8} {'failed':>7}")
+    for name, group in sorted(groups.items(), key=lambda g: -sum(r[2] for r in g[1]))[:30]:
+        t = sorted(r[2] for r in group)
+        print(f"{name[:38]:38} {len(t):6} {sum(t) / 60:9.0f} {statistics.median(t):9.1f} {t[int(len(t) * .95)]:8.1f} {sum(r[3] for r in group):7}")
+    print("\nSlowest calls")
+    for r in sorted(rows, key=lambda r: -r[2])[:15]:
+        print(f"{r[2]:8.0f} s  {r[1][:38]:38} {r[4]}")
+    print("\nNot counted: sessions that started in other folders, including deleted worktrees.")

@@ -9,6 +9,7 @@
 | [cl-plan](cl-plan/SKILL.md) | Turn an idea, issue or change request into testable requirements before implementation. |
 | [cl-ship](cl-ship/SKILL.md) | Implement a change, review locally with `cl-review` and drive PR to mergeable. |
 | [cl-review](cl-review/SKILL.md) | Review code and report findings. |
+| [cl-digest](cl-digest/SKILL.md) | List open PRs across repositories in the order to merge them. Read-only. |
 | [cl-crunch](cl-crunch/SKILL.md) | Crunch through decisions one at a time while kicking off work in parallel. |
 | [cl-land](cl-land/SKILL.md) | Directly land what you ship with `cl-ship`. ⚠️ Merges the PR and settles the thread where supported. Fire and forget! |
 

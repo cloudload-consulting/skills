@@ -1,0 +1,254 @@
+#!/usr/bin/env python3
+"""Print the facts that decide a merge order, for all open PRs of the given repositories. Read-only on GitHub.
+
+Usage: pr-facts owner/repo [owner/repo ...]      Needs gh (signed in), git 2.38+ and python3.
+
+Conflicts are tried out in a throwaway bare clone: each PR is merged into its base, then every other PR with the same
+base on top of that. The clone stays in a temporary folder, so you can read the diffs without further API calls. File
+contents outside the diffs are not in it: searching the whole repository there downloads them one by one.
+"""
+import json, os, re, shutil, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+from itertools import combinations
+from urllib.parse import quote
+
+QUERY = """query($o:String!,$r:String!,$c:String){repository(owner:$o,name:$r){viewerPermission defaultBranchRef{name}
+pullRequests(states:OPEN,first:50,after:$c){pageInfo{hasNextPage endCursor} nodes{number title url body isDraft
+author{login} updatedAt baseRefName headRefName headRefOid mergeStateStatus additions deletions changedFiles
+isCrossRepository autoMergeRequest{enabledAt} closingIssuesReferences(first:10){nodes{number}}
+baseRef{refUpdateRule{requiredApprovingReviewCount requiredStatusCheckContexts requiresConversationResolution}
+branchProtectionRule{requiresStrictStatusChecks}
+associatedPullRequests(first:5,states:[OPEN,MERGED]){nodes{number state}}}
+latestOpinionatedReviews(first:20){nodes{state author{login}}}
+reviewThreads(first:100){totalCount nodes{isResolved path comments(last:8){totalCount nodes{id author{login} body}}
+opening:comments(first:1){nodes{id author{login} body}}}}
+comments(last:10){totalCount nodes{author{login} createdAt body}}
+reviews(last:5){totalCount nodes{author{login} state createdAt:submittedAt body}}
+commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){totalCount nodes{
+... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}}"""
+# A GIT_DIR or similar in the caller's environment would point these commands at the caller's own repository.
+LOCAL = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True).stdout.split()
+ENV = {**{k: v for k, v in os.environ.items() if k not in LOCAL}, "GIT_LITERAL_PATHSPECS": "1", "GIT_TERMINAL_PROMPT": "0",
+       **{f"GIT_{who}_{key}": val for who in ("AUTHOR", "COMMITTER")
+          for key, val in (("NAME", "pr-facts"), ("EMAIL", "pr-facts@localhost"))}}
+
+
+class Moved(Exception):
+    pass
+
+
+def run(*cmd, ok=(0,), stdin=None):
+    p = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=180, env=ENV)
+    if p.returncode not in ok:
+        raise RuntimeError(f"{' '.join(cmd[:4])} failed: {p.stderr.strip()[:500]}")
+    return p.returncode, p.stdout.strip()
+
+
+def fetch(repo):
+    owner, name = repo.split("/")
+    prs, cursor = [], None
+    while True:
+        args = ["gh", "api", "graphql", "-f", f"query={QUERY}", "-f", f"o={owner}", "-f", f"r={name}"]
+        data = json.loads(run(*args, *(["-f", f"c={cursor}"] if cursor else []))[1])["data"]["repository"]
+        prs += data["pullRequests"]["nodes"]
+        page = data["pullRequests"]["pageInfo"]
+        if not page["hasNextPage"]:
+            return data["defaultBranchRef"]["name"] if data["defaultBranchRef"] else None, data["viewerPermission"], prs
+        cursor = page["endCursor"]
+
+
+def demands(repo, branch, classic, strict):
+    """(text, required checks) for a base branch, from classic protection and rulesets."""
+    found = json.loads(run("gh", "api", f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100")[1])
+    params = [(r, r.get("parameters") or {}) for r in found]
+    classic = classic or {}
+    approvals = max([classic.get("requiredApprovingReviewCount") or 0]
+                    + [p.get("required_approving_review_count", 0) for _, p in params])
+    checks = set(classic.get("requiredStatusCheckContexts") or []) \
+        | {c["context"] for _, p in params for c in p.get("required_status_checks", [])}
+    text = [f"{approvals} approval(s) required" if approvals else "no approval rule visible"]
+    sources = {r["ruleset_id"] for r, p in params if p.get("required_approving_review_count")}
+    if sources and not classic.get("requiredApprovingReviewCount"):
+        bypass = {json.loads(run("gh", "api", f"repos/{repo}/rulesets/{i}")[1]).get("current_user_can_bypass") for i in sources}
+        if bypass <= {"always", "pull_requests_only", "exempt"}:
+            text[0] += ", but this account may bypass that rule"
+    if classic.get("requiresConversationResolution") or any(p.get("required_review_thread_resolution") for _, p in params):
+        text.append("review threads must be resolved")
+    if strict or any(p.get("strict_required_status_checks_policy") for _, p in params):
+        text.append("branch must be up to date, so each merge sends the others back to CI")
+    return ", ".join(text), checks
+
+
+def checks(pr, required):
+    rollup = pr["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+    found = rollup["contexts"] if rollup else {"totalCount": 0, "nodes": []}
+    groups = {"FAILED": set(), "pending": set(), "passed": set(), "skipped": set()}
+    for c in found["nodes"]:
+        name, result = c.get("name") or c.get("context"), c.get("conclusion") or c.get("state") or c.get("status")
+        kind = {"SUCCESS": "passed", "NEUTRAL": "passed", "SKIPPED": "skipped"}.get(result) or (
+            "pending" if result in ("PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED") else "FAILED")
+        groups[kind].add(f"{name} (required)" if name in required else name)
+    seen = {c.get("name") or c.get("context") for c in found["nodes"]}
+    out = [f"{kind} {', '.join(sorted(groups[kind]))}" for kind in ("FAILED", "pending") if groups[kind]]
+    out += ["MISSING " + ", ".join(sorted(required - seen)) + " (required)"] if required - seen else []
+    out += [f"only 100 of {found['totalCount']} checks read"] if found["totalCount"] > len(found["nodes"]) else []
+    return "; ".join(out) or ("green" if groups["passed"] else "none ran")
+
+
+def review(pr):
+    given = [f"{r['state'].lower().replace('_', ' ')} by {who(r)}" for r in pr["latestOpinionatedReviews"]["nodes"]
+             if r["state"] in ("APPROVED", "CHANGES_REQUESTED")]
+    return ", ".join(given) or "no approval"
+
+
+def who(node):
+    return (node["author"] or {}).get("login", "ghost")
+
+
+def changes(git, a, b, paths=None):
+    """{path: blob ids} that differ between two commits."""
+    if paths is not None and not paths:
+        return {}
+    out = run(*git, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", a, b, *(["--", *paths] if paths else []))[1]
+    parts = out.rstrip("\0").split("\0")
+    return {path: [i for i in meta.split()[2:4] if i.strip("0") and "160000" not in meta]
+            for meta, path in zip(parts[::2], parts[1::2])}
+
+
+def merge(git, ours, theirs, commit=True):
+    """(merge commit, []) of two commits, or (None, files that conflict). Without commit, only the files matter."""
+    code, out = run(*git, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ours, theirs, ok=(0, 1))
+    tree, *names = [x for x in out.split("\0") if x]
+    if code or not commit:
+        return None, names
+    return run(*git, "commit-tree", tree, "-p", ours, "-p", theirs, "-m", "trial")[1], []
+
+
+def notes(pr, clashes, files):
+    """Description, open threads and recent discussion of one PR as readable text."""
+    def clean(text, limit):
+        text = re.sub(r"<!--.*?-->|\S{300,}", "", text or "", flags=re.S).strip()
+        return text if len(text) <= limit else text[:limit] + "\n[cut, full text on GitHub]"
+    out = [f"# #{pr['number']} {pr['title']}\n{pr['url']}\nCloses: {[i['number'] for i in pr['closingIssuesReferences']['nodes']]}",
+           clean(pr["body"], 8000)]
+    out += [f"## Conflicts with {name}\n" + "\n".join(paths) for name, paths in clashes.items()]
+    for t in pr["reviewThreads"]["nodes"]:
+        if not t["isResolved"]:
+            talk, first = t["comments"]["nodes"], t["opening"]["nodes"]
+            talk = [c for c in first if c["id"] not in {k["id"] for k in talk}] + talk
+            hidden = t["comments"]["totalCount"] - len(talk)
+            out.append(f"## Open thread on {t['path']}" + (f" ({hidden} replies in the middle not shown)" if hidden else "") + "\n"
+                       + "\n".join(f"{who(c)}: {clean(c['body'], 2000)}" for c in talk))
+    talk = [(c["createdAt"] or "", who(c), c["body"]) for c in pr["comments"]["nodes"] + pr["reviews"]["nodes"] if c["body"]]
+    total = pr["comments"]["totalCount"] + pr["reviews"]["totalCount"]
+    out.append(f"## Latest comments and reviews ({len(talk)} shown, {total} in total)")
+    out += [f"### {name}, {when}\n{clean(body, 3000)}" for when, name, body in sorted(talk)]
+    return "\n\n".join(out + ["## Files\n" + "\n".join(sorted(files))]) + "\n"
+
+
+def report(repo, attempt=1):
+    folder = tempfile.mkdtemp(prefix="pr-facts-")
+    try:
+        text = examine(repo, folder)
+    except Moved:
+        shutil.rmtree(folder)
+        if attempt == 3:
+            raise RuntimeError("PRs kept changing while they were read, try again")
+        return report(repo, attempt + 1)
+    except BaseException:
+        shutil.rmtree(folder)
+        raise
+    return text
+
+
+def examine(repo, folder):
+    for _ in range(4):  # GitHub computes the merge state on demand
+        default, permission, prs = fetch(repo)
+        if all(p["mergeStateStatus"] != "UNKNOWN" for p in prs):
+            break
+        time.sleep(4)
+    if not prs:
+        os.rmdir(folder)
+        return f"\n## {repo}: no open PRs"
+    git = ["git", "-C", folder, "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]
+    run("git", "init", "-q", "--bare", folder)
+    for key, val in (("url", f"https://github.com/{repo}.git"), ("promisor", "true"), ("partialclonefilter", "blob:none")):
+        run(*git, "config", f"remote.origin.{key}", val)
+    bases = {p["baseRefName"]: p["baseRef"] or {} for p in prs}
+    run(*git, "fetch", "-q", "--no-tags", "--filter=blob:none", "origin",
+        *(f"+refs/heads/{b}:refs/heads/base/{b}" for b in bases),
+        *(f"+refs/pull/{p['number']}/head:refs/heads/pr/{p['number']}" for p in prs))
+    if any(run(*git, "rev-parse", f"pr/{p['number']}")[1] != p["headRefOid"] for p in prs):
+        raise Moved
+    rules = {b: demands(repo, b, ref.get("refUpdateRule"), (ref.get("branchProtectionRule") or {}).get("requiresStrictStatusChecks"))
+             for b, ref in bases.items()}
+
+    files, blobs = {}, set()  # every file version the trial merges need, in one request instead of one per file
+    for p in prs:
+        base, head = f"base/{p['baseRefName']}", f"pr/{p['number']}"
+        fork = run(*git, "merge-base", base, head)[1]
+        mine = changes(git, fork, head)
+        files[p["number"]] = set(mine)
+        for ids in [*mine.values(), *changes(git, fork, base, list(mine)).values()]:
+            blobs.update(ids)
+    if blobs:
+        run(*git, "-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "--no-tags", "--no-write-fetch-head",
+            "--filter=blob:none", "--stdin", "origin", stdin="\n".join(blobs))
+
+    merged, clashes, overlaps = {}, {p["number"]: {} for p in prs}, {p["number"]: [] for p in prs}
+    for p in prs:
+        merged[p["number"]], names = merge(git, f"base/{p['baseRefName']}", f"pr/{p['number']}")
+        if names:
+            clashes[p["number"]]["its base"] = names
+
+    def compare(pair):
+        a, b = pair
+        x, y = a["number"], b["number"]
+        tested = a["baseRefName"] == b["baseRefName"] and merged[x] and merged[y]
+        return x, y, tested, merge(git, merged[x], f"pr/{y}", commit=False)[1] if tested else []
+    with ThreadPoolExecutor(4) as pool:
+        for x, y, tested, names in pool.map(compare, combinations(prs, 2)):
+            for one, other in ((x, y), (y, x)):
+                if names:
+                    clashes[one][f"#{other}"] = names
+                elif files[x] & files[y]:
+                    overlaps[one].append(f"#{other}" + ("" if tested else " (untested)"))
+
+    out = [f"\n## {repo}: {len(prs)} open, this account's permission: {permission}",
+           *(f"Rules on {b}: {text}" for b, (text, _) in rules.items()),
+           *(["Not compared: PRs with different bases, see the state column"] if len(bases) > 1 else []),
+           f"Snapshot: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}",
+           f"Description, open threads, comments and conflicting files of each PR: {folder}/pr-<number>.md",
+           f"Diffs: git -C {folder} diff base/<base>...pr/<number>\n",
+           "PR | head | title | author | updated | size | checks | review | open threads | state | conflicts with | same files, no conflict"]
+    for p in prs:
+        n, base, threads = p["number"], p["baseRefName"], p["reviewThreads"]
+        unresolved = str(sum(not t["isResolved"] for t in threads["nodes"]))
+        unresolved += f" in the first 100 of {threads['totalCount']}" if threads["totalCount"] > len(threads["nodes"]) else ""
+        state = [f"GitHub says {p['mergeStateStatus'].lower()}"] + ["DRAFT"] * p["isDraft"]
+        state += ["CONFLICTS WITH BASE"] * (not merged[n]) + ["AUTO-MERGE ON"] * bool(p["autoMergeRequest"])
+        if base != default:
+            below = [f"#{i['number']} ({i['state'].lower()})" for i in ((p["baseRef"] or {}).get("associatedPullRequests") or {"nodes": []})["nodes"]]
+            state.append(f"targets {base}" + (f", the branch of {', '.join(below)}" if below else ""))
+        others = [k for k in clashes[n] if k != "its base"] or (["-"] if merged[n] else ["untested"])
+        out.append(" | ".join([f"#{n}", p["headRefOid"][:8], p["title"], who(p), p["updatedAt"][:10],
+            f"+{p['additions']} -{p['deletions']} in {p['changedFiles']} files", checks(p, rules[base][1]), review(p), unresolved,
+            ", ".join(state), ", ".join(others), ", ".join(overlaps[n]) or "-"]))
+        with open(f"{folder}/pr-{n}.md", "w") as f:
+            f.write(notes(p, clashes[n], files[n]))
+    return "\n".join(out)
+
+
+if __name__ == "__main__":
+    repos = sys.argv[1:]
+    if not repos or any(not re.fullmatch(r"[\w.-]+/[\w.-]+", r) or r.startswith("-") for r in repos):
+        sys.exit(__doc__)
+    failed = False
+    with ThreadPoolExecutor(3) as pool:
+        for repo, job in [(r, pool.submit(report, r)) for r in repos]:
+            try:
+                print(job.result(), flush=True)
+            except Exception as e:
+                failed = True
+                print(f"\n## {repo}: FAILED, not covered here: {e}", flush=True)
+    sys.exit(failed)

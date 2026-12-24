@@ -21,6 +21,7 @@ Verify each change directly before pushing, including review fixes.
 - Before dismissing a reported runtime failure, try to reproduce it and explain the result.
 - For bugs, reproduce the failure before the fix when possible and confirm the same steps work afterward.
 - For UI and runtime changes, exercise the affected behavior in the running application. If it cannot run locally, exercise the affected component in isolation where practical and disclose what remains unverified.
+- For visible UI changes, look at the affected screens at 390 and 1440 px wide, using test data. Attach both screenshots when you open or update the PR (`--attach` in `gh pr create` and `gh pr edit`).
 - Run focused tests and relevant repository checks.
 - Prefer regression tests that run in CI. Explain when that isn't practical.
 
